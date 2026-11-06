@@ -11,7 +11,7 @@ flowchart LR
   CSV[CSV import\nvalidated and deduplicated] --> API
 ```
 
-The API fetches the current or requested permitted season from football-data.org and saves successful responses in MongoDB. MongoDB's `football_seasons` collection is the persistent source in `provider-cache` mode; transient `api_cache` entries use TTL. If live access fails, the API may use a persisted real provider snapshot. If neither exists, it returns an empty data set with a visible provider error; it has no fictional-data fallback. When Oracle mode is configured, Oracle remains authoritative for structured result records and the schema currently models one active season. Historical provider snapshots remain separately stored in MongoDB.
+The API fetches the current or requested permitted season from football-data.org and saves successful responses in MongoDB. MongoDB's `football_seasons` collection is the persistent source in `provider-cache` mode; transient `api_cache` entries use TTL. CSV supplements are journaled in `csv_matches`; in provider-cache mode they are merged into the active provider snapshot. With MongoDB connected, syncing the season removes the journaled fixtures from the active dataset (and from Oracle when configured), then clears the journal. What-if and Monte Carlo runs are retained in `simulation_results`. If live access fails, the API may use a persisted real provider snapshot. If neither exists, it returns an empty data set with a visible provider error; it has no fictional-data fallback. When Oracle mode is configured, Oracle remains authoritative for structured result records and the schema currently models one active season. Historical provider snapshots remain separately stored in MongoDB.
 
 ## Entity relationship diagram
 

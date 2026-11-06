@@ -118,6 +118,32 @@ export class OracleRepository implements FootballRepository {
     return this.writeMatches(matches, true)
   }
 
+  async removeImportedMatches(matches: CsvMatchInput[]): Promise<number> {
+    if (!matches.length) return 0
+    const connection = await this.connection()
+    let removed = 0
+    try {
+      for (const match of matches) {
+        const result = await connection.execute(
+          `DELETE FROM matches
+           WHERE match_date = TO_TIMESTAMP_TZ(:matchDate, 'YYYY-MM-DD"T"HH24:MI:SS.FF3TZH:TZM')
+             AND home_team_id = (SELECT team_id FROM teams WHERE LOWER(name) = LOWER(:homeTeam))
+             AND away_team_id = (SELECT team_id FROM teams WHERE LOWER(name) = LOWER(:awayTeam))`,
+          { matchDate: match.date.replace('Z', '+00:00'), homeTeam: match.homeTeam, awayTeam: match.awayTeam },
+        )
+        removed += result.rowsAffected ?? 0
+      }
+      await connection.execute(`BEGIN validate_match_results; recalculate_standings; END;`)
+      await connection.commit()
+      return removed
+    } catch (error) {
+      await connection.rollback()
+      throw new Error(`Oracle CSV reset failed; the transaction was rolled back: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      await connection.close()
+    }
+  }
+
   private async writeMatches(matches: CsvMatchInput[], updateExisting: boolean): Promise<number> {
     const connection = await this.connection()
     let imported = 0

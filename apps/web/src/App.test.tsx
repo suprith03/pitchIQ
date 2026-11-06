@@ -15,6 +15,7 @@ const mock = {
       dataHealth: {
         storageMode: 'provider-cache', source: 'football-data.org v4 · live', mongo: 'connected',
         apiConfigured: false, lastSyncedAt: null, seasonYear: null, syncError: null, providerWarnings: [], mongoCollections: [],
+        recentSimulations: [{ id: 'simulation-001', kind: 'what-if', createdAt: '2026-11-03T12:00:00.000Z', iterations: null, details: '{"outcomes":[{"homeGoals":2,"awayGoals":0}]}' }],
       },
     },
   },
@@ -30,7 +31,7 @@ const emptySeasonMock = {
       dataHealth: {
         storageMode: 'provider-cache', source: 'football-data.org v4 · unavailable', mongo: 'connected',
         apiConfigured: true, lastSyncedAt: null, seasonYear: null, syncError: 'Provider returned HTTP 503',
-        providerWarnings: [], mongoCollections: [],
+        providerWarnings: [], mongoCollections: [], recentSimulations: [],
       },
     },
   },
@@ -63,6 +64,14 @@ describe('PitchIQ dashboard interactions', () => {
     expect(screen.getByText('Test Striker')).toBeInTheDocument()
     fireEvent.error(crest)
     expect(screen.getByLabelText('Example City crest unavailable')).toBeInTheDocument()
+  })
+
+  it('shows saved what-if records in Database Lab', async () => {
+    render(<MockedProvider mocks={[mock]}><App /></MockedProvider>)
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Database lab' }))[0]!)
+    expect(await screen.findByText('Saved simulation records')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('What-if scenario'))
+    expect(screen.getByText(/"homeGoals":2/)).toBeInTheDocument()
   })
 
   it('renders team crests on points race ticks and falls back to initials when unavailable', () => {

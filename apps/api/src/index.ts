@@ -17,7 +17,7 @@ const directory = path.dirname(fileURLToPath(import.meta.url))
 const rootDirectory = path.resolve(directory, '../../../')
 dotenv.config({ path: path.join(rootDirectory, '.env') })
 const footballDataApiToken = process.env.FOOTBALL_DATA_API_TOKEN?.trim() ?? ''
-const apiPort = Number(process.env.API_PORT ?? 4000)
+const apiPort = Number(process.env.PORT ?? process.env.API_PORT ?? 4000)
 const requestTimeout = Number(process.env.REQUEST_TIMEOUT_MS ?? 10_000)
 const mongo = new MongoService(
   process.env.MONGO_URI === undefined ? 'mongodb://127.0.0.1:27017' : process.env.MONGO_URI,
@@ -43,7 +43,7 @@ async function makeRepository(): Promise<FootballRepository> {
 }
 
 async function start() {
-  if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error(`Invalid API_PORT: ${apiPort}`)
+  if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error(`Invalid PORT/API_PORT: ${apiPort}`)
   await mongo.connect()
   if (!mongo.status.includes('connected')) console.warn(`MongoDB cache/simulation persistence status: ${mongo.status}`)
   let repository = await makeRepository()
@@ -165,7 +165,7 @@ async function start() {
   }
   httpServer.on('error', (error: NodeJS.ErrnoException) => {
     const reason = error.code === 'EADDRINUSE'
-      ? `port ${apiPort} is already in use. Stop the existing API process or set API_PORT to another available port.`
+      ? `port ${apiPort} is already in use. Stop the existing API process or set PORT/API_PORT to another available port.`
       : `could not listen on port ${apiPort}: ${error.message}`
     console.error(`PitchIQ API failed to start: ${reason}`)
     void shutdown(1).catch((shutdownError: unknown) => {

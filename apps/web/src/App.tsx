@@ -18,7 +18,11 @@ export const DASHBOARD_QUERY = gql`
     matches { id matchday date homeTeam { id name crest } awayTeam { id name crest } homeGoals awayGoals status }
     scorers { player team { id name crest } goals penalties }
     teams { id name crest }
-    dataHealth { storageMode source mongo apiConfigured lastSyncedAt seasonYear syncError providerWarnings mongoCollections { name documents indexes } }
+    dataHealth {
+      storageMode source mongo apiConfigured lastSyncedAt seasonYear syncError providerWarnings
+      mongoCollections { name documents indexes }
+      recentSimulations { id kind createdAt iterations details }
+    }
   }
 `
 const TEAM_DNA_QUERY = gql`
@@ -38,6 +42,7 @@ const COMPARE_QUERY = gql`
 const WHAT_IF = gql`
   mutation WhatIf($outcomes: [OutcomeInput!]!) {
     whatIf(outcomes: $outcomes) {
+      saved persistenceError
       table { position team { id name crest } played won drawn lost goalsFor goalsAgainst goalDifference points form }
       changes { team { id name crest } oldPosition newPosition pointsGained goalDifferenceChange }
     }
@@ -45,11 +50,25 @@ const WHAT_IF = gql`
 `
 const SEASON_SIM = gql`
   mutation SimulateSeason($iterations: Int) {
-    simulateSeason(iterations: $iterations) { team { id name crest } averagePosition topFourProbability expectedPoints }
+    simulateSeason(iterations: $iterations) {
+      predictions { team { id name crest } averagePosition topFourProbability expectedPoints }
+      saved persistenceError
+    }
   }
 `
-const IMPORT_CSV = gql`mutation ImportCsv($csv: String!) { importCsv(csv: $csv) { imported skipped message } }`
-const SYNC = gql`mutation SyncFootballData($season: Int) { syncFootballData(season: $season) { imported fetched source syncedAt } }`
+const IMPORT_CSV = gql`
+  mutation ImportCsv($csv: String!) {
+    importCsv(csv: $csv) {
+      imported skipped message
+      addedFixtures { id matchday date homeTeam { id name crest } awayTeam { id name crest } homeGoals awayGoals status }
+      standingChanges {
+        before { position team { id name crest } played won drawn lost goalsFor goalsAgainst goalDifference points form }
+        after { position team { id name crest } played won drawn lost goalsFor goalsAgainst goalDifference points form }
+      }
+    }
+  }
+`
+const SYNC = gql`mutation SyncFootballData($season: Int) { syncFootballData(season: $season) { imported fetched clearedCsvImports csvSupplementsReset source syncedAt } }`
 const BENCHMARK = gql`
   query Benchmark($iterations: Int) {
     benchmark(iterations: $iterations) {
@@ -78,12 +97,16 @@ type DashboardData = {
     storageMode: string; source: string; mongo: string; apiConfigured: boolean; lastSyncedAt: string | null
     seasonYear: number | null; syncError: string | null; providerWarnings: string[]
     mongoCollections: Array<{ name: string; documents: number; indexes: string[] }>
+    recentSimulations: Array<{ id: string; kind: string; createdAt: string; iterations: number | null; details: string }>
   }
 }
-type SyncData = { syncFootballData: { imported: number; fetched: number; source: string; syncedAt: string } }
-type WhatIfData = { whatIf: { table: Standing[]; changes: Array<{ team: Team; oldPosition: number; newPosition: number; pointsGained: number; goalDifferenceChange: number }> } }
-type SeasonData = { simulateSeason: Array<{ team: Team; averagePosition: number; topFourProbability: number; expectedPoints: number }> }
-type ImportData = { importCsv: { imported: number; skipped: number; message: string } }
+type SyncData = { syncFootballData: { imported: number; fetched: number; clearedCsvImports: number; csvSupplementsReset: boolean; source: string; syncedAt: string } }
+type WhatIfData = { whatIf: { table: Standing[]; changes: Array<{ team: Team; oldPosition: number; newPosition: number; pointsGained: number; goalDifferenceChange: number }>; saved: boolean; persistenceError: string | null } }
+type SeasonData = { simulateSeason: { predictions: Array<{ team: Team; averagePosition: number; topFourProbability: number; expectedPoints: number }>; saved: boolean; persistenceError: string | null } }
+type ImportData = { importCsv: {
+  imported: number; skipped: number; message: string; addedFixtures: Match[]
+  standingChanges: Array<{ before: Standing; after: Standing }>
+} }
 type BenchmarkData = { benchmark: { metrics: Array<{ database: string; query: string; iterations: number; totalMs: number; averageMs: number; minMs: number; maxMs: number }>; unavailable: string[] } }
 type PageId = 'overview' | 'table' | 'fixtures' | 'dna' | 'matchup' | 'whatif' | 'season' | 'scorers' | 'database'
 type Theme = 'light' | 'dark'
@@ -120,7 +143,12 @@ export default function App() {
   const { data, loading, error, refetch } = useQuery<DashboardData>(DASHBOARD_QUERY, { fetchPolicy: 'cache-and-network' })
   const [sync, syncState] = useMutation<SyncData>(SYNC, {
     onCompleted: (result) => {
-      setNotice(`Synced ${result.syncFootballData.fetched} fixtures from ${result.syncFootballData.source}.`)
+      const { fetched, source, clearedCsvImports } = result.syncFootballData
+      setNotice(result.syncFootballData.csvSupplementsReset
+        ? `Synced ${fetched} provider fixtures from ${source}. Reset ${clearedCsvImports} CSV supplements.`
+        : data?.dataHealth.storageMode === 'oracle'
+          ? `Synced ${fetched} provider fixtures to Oracle, but MongoDB was unavailable so journaled CSV rows may remain.`
+          : `Synced ${fetched} provider fixtures, but MongoDB was unavailable so persisted CSV supplements may remain.`)
       void refetch()
     },
     onError: (mutationError) => setNotice(errorMessage(mutationError)),
@@ -213,8 +241,8 @@ function PageContent({ page, data, setNotice, refetch }: {
     case 'fixtures': return <FixturesPage matches={data.matches} />
     case 'dna': return <TeamDNAPage teams={data.teams} />
     case 'matchup': return <MatchupPage teams={data.teams} />
-    case 'whatif': return <WhatIfPage matches={data.matches} setNotice={setNotice} />
-    case 'season': return <SeasonPage />
+    case 'whatif': return <WhatIfPage matches={data.matches} setNotice={setNotice} refetch={refetch} />
+    case 'season': return <SeasonPage refetch={refetch} setNotice={setNotice} />
     case 'scorers': return <ScorersPage scorers={data.scorers} warnings={data.dataHealth.providerWarnings} />
     case 'database': return <DatabasePage health={data.dataHealth} setNotice={setNotice} refetch={refetch} />
   }
@@ -399,14 +427,20 @@ function MatchupPage({ teams }: { teams: Team[] }) {
   </>
 }
 
-function WhatIfPage({ matches, setNotice }: { matches: Match[]; setNotice: (message: string) => void }) {
+function WhatIfPage({ matches, setNotice, refetch }: { matches: Match[]; setNotice: (message: string) => void; refetch: () => Promise<unknown> }) {
   const fixtures = matches.filter((match) => match.status !== 'FINISHED')
   const [selectedMatch, setSelectedMatch] = useState(fixtures[0]?.id ?? '')
   const [homeGoals, setHomeGoals] = useState(1)
   const [awayGoals, setAwayGoals] = useState(0)
   const [result, setResult] = useState<{ table: Standing[]; changes: Array<{ team: Team; oldPosition: number; newPosition: number; pointsGained: number; goalDifferenceChange: number }> } | null>(null)
   const [runSimulation, state] = useMutation<WhatIfData, { outcomes: Array<{ matchId: string; homeGoals: number; awayGoals: number }> }>(WHAT_IF, {
-    onCompleted: (response) => { setResult(response.whatIf); setNotice('What-if results are isolated. Official match results and standings remain unchanged.') },
+    onCompleted: (response) => {
+      setResult(response.whatIf)
+      setNotice(response.whatIf.saved
+        ? 'What-if results are isolated and saved in MongoDB simulation_results.'
+        : `What-if results are isolated but not saved. ${response.whatIf.persistenceError ?? 'MongoDB persistence is unavailable.'}`)
+      void refetch()
+    },
     onError: (error) => setNotice(errorMessage(error)),
   })
   const updateGoal = (setter: (value: number) => void) => (event: ChangeEvent<HTMLInputElement>) => setter(Math.max(0, Math.min(30, Number(event.target.value) || 0)))
@@ -426,12 +460,19 @@ function WhatIfPage({ matches, setNotice }: { matches: Match[]; setNotice: (mess
   </>
 }
 
-function SeasonPage() {
+function SeasonPage({ refetch, setNotice }: { refetch: () => Promise<unknown>; setNotice: (message: string) => void }) {
   const [iterations, setIterations] = useState(1000)
   const [predictions, setPredictions] = useState<Array<{ team: Team; averagePosition: number; topFourProbability: number; expectedPoints: number }> | null>(null)
   const [simulationError, setSimulationError] = useState('')
   const [runSimulation, state] = useMutation<SeasonData, { iterations: number }>(SEASON_SIM, {
-    onCompleted: (result) => { setPredictions(result.simulateSeason); setSimulationError('') },
+    onCompleted: (result) => {
+      setPredictions(result.simulateSeason.predictions)
+      setSimulationError('')
+      setNotice(result.simulateSeason.saved
+        ? 'Forecast saved in MongoDB simulation_results.'
+        : `Forecast calculated but not saved. ${result.simulateSeason.persistenceError ?? 'MongoDB persistence is unavailable.'}`)
+      void refetch()
+    },
     onError: (error) => { setPredictions(null); setSimulationError(errorMessage(error)) },
   })
   const chart = predictions?.map((prediction) => ({ team: prediction.team.name, crest: prediction.team.crest, probability: +(prediction.topFourProbability * 100).toFixed(1) })) ?? []
@@ -464,19 +505,32 @@ function DatabasePage({ health, setNotice, refetch }: { health: DashboardData['d
   const [syncSeason, setSyncSeason] = useState(String(health.seasonYear ?? new Date().getFullYear()))
   const [result, setResult] = useState<{ metrics: Array<{ database: string; query: string; iterations: number; totalMs: number; averageMs: number; minMs: number; maxMs: number }>; unavailable: string[] } | null>(null)
   const [fileName, setFileName] = useState('')
+  const [importReport, setImportReport] = useState<ImportData['importCsv'] | null>(null)
   const [importCsv, importState] = useMutation<ImportData, { csv: string }>(IMPORT_CSV, {
-    onCompleted: (response) => { setNotice(response.importCsv.message); void refetch() },
+    onCompleted: (response) => {
+      setImportReport(response.importCsv)
+      setNotice(response.importCsv.message)
+      void refetch()
+    },
     onError: (error) => setNotice(errorMessage(error)),
   })
   const [benchmark, benchState] = useLazyQuery<BenchmarkData, { iterations: number }>(BENCHMARK)
   const [sync, syncState] = useMutation<SyncData, { season: number }>(SYNC, {
-    onCompleted: (response) => { setNotice(`Loaded ${response.syncFootballData.fetched} fixtures from ${response.syncFootballData.source}.`); void refetch() },
+    onCompleted: (response) => {
+      setNotice(response.syncFootballData.csvSupplementsReset
+        ? `Loaded ${response.syncFootballData.fetched} provider fixtures from ${response.syncFootballData.source}. Reset ${response.syncFootballData.clearedCsvImports} CSV supplements.`
+        : health.storageMode === 'oracle'
+          ? `Loaded provider fixtures into Oracle, but MongoDB was unavailable so journaled CSV rows may remain.`
+          : `Loaded provider fixtures, but MongoDB was unavailable so persisted CSV supplements may remain.`)
+      void refetch()
+    },
     onError: (error) => setNotice(errorMessage(error)),
   })
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
     setFileName(file.name)
+    setImportReport(null)
     try {
       const csv = await file.text()
       await importCsv({ variables: { csv } })
@@ -493,8 +547,15 @@ function DatabasePage({ health, setNotice, refetch }: { health: DashboardData['d
         <div><span className="db-icon mongo-icon"><Database size={17} /></span><span><b>MongoDB</b><small>Season snapshots, cache & simulation history</small></span><span className={`status-label ${health.mongo === 'connected' ? 'status-good' : 'status-warning'}`}><i />{health.mongo.toUpperCase()}</span></div>
         <div><span className="db-icon api-icon"><Activity size={17} /></span><span><b>football-data.org v4</b><small>{health.apiConfigured ? 'API token configured on the backend' : 'Sync unavailable · CSV supplements require a loaded season'}</small></span><span className={`status-label ${health.apiConfigured ? 'status-good' : 'status-warning'}`}><i />{health.apiConfigured ? 'READY' : 'NO KEY'}</span></div>
       </div><div className="mini-note"><CircleHelp size={14} />{health.storageMode === 'oracle' ? 'Oracle stores structured results; MongoDB stores provider snapshots, cache, events and simulations.' : 'The active provider snapshot is stored in MongoDB. Oracle structured-result persistence requires STORAGE_MODE=oracle and a reachable Oracle instance.'}</div></Panel>
-      <Panel title="Import match CSV" subtitle="Validated, duplicate-checked and parameter-bound on the server"><label className="upload-zone"><input type="file" accept=".csv,text/csv" onChange={(event) => void handleFile(event)} /><span className="upload-icon"><FileUp size={20} /></span><b>{importState.loading ? 'Importing…' : fileName || 'Choose a CSV file'}</b><small>CSV · max 1.5 MB · required: matchday, date, homeTeam, awayTeam, homeGoals, awayGoals, status</small><span className="upload-button">{importState.loading ? 'Please wait' : 'Browse files'}</span></label></Panel>
+      <Panel title="Import match CSV" subtitle="Validated, duplicate-checked and parameter-bound on the server"><label className="upload-zone"><input type="file" accept=".csv,text/csv" onChange={(event) => void handleFile(event)} /><span className="upload-icon"><FileUp size={20} /></span><b>{importState.loading ? 'Importing…' : fileName || 'Choose a CSV file'}</b><small>CSV · max 1.5 MB · required: matchday, date, homeTeam, awayTeam, homeGoals, awayGoals, status</small><span className="upload-button">{importState.loading ? 'Please wait' : 'Browse files'}</span></label><div className="csv-demo-note">{health.storageMode === 'provider-cache' ? 'CSV results supplement this season and are not provider-verified. Sync data to restore the provider snapshot and remove this season’s CSV supplements.' : 'CSV rows are imported into Oracle and journaled in MongoDB. With MongoDB connected, syncing removes journaled CSV rows from Oracle too.'}</div></Panel>
     </div>
+    <Panel title="CSV import impact" subtitle="The before-and-after fixture and standings changes caused by the latest upload">
+      {importReport ? <>
+        <div className="csv-impact-banner"><b>CSV SUPPLEMENT · NOT OFFICIAL PROVIDER DATA</b><span>{importReport.message} This comparison was captured immediately before and after the import.</span></div>
+        {importReport.addedFixtures.length ? <div className="table-scroll"><table className="data-table csv-impact-table"><thead><tr><th className="left">ADDED FIXTURE</th><th>MATCHDAY</th><th>DATE</th><th>RESULT</th></tr></thead><tbody>{importReport.addedFixtures.map((match) => <tr key={match.id}><td className="left"><b>{match.homeTeam.name} vs {match.awayTeam.name}</b></td><td>{match.matchday}</td><td>{new Date(match.date).toLocaleDateString()}</td><td>{match.homeGoals === null ? 'Scheduled' : `${match.homeGoals} – ${match.awayGoals}`}</td></tr>)}</tbody></table></div> : <EmptyState title="No new fixtures were added" detail="These rows may already exist in the provider season or the CSV import." />}
+        {importReport.standingChanges.length ? <div className="table-scroll"><table className="data-table csv-impact-table"><thead><tr><th className="left">TEAM</th><th>POSITION</th><th>PLAYED</th><th>POINTS</th><th>GOAL DIFFERENCE</th></tr></thead><tbody>{importReport.standingChanges.map(({ before, after }) => <tr key={after.team.id}><td className="left"><span className="club-cell"><Crest team={after.team} /><b>{after.team.name}</b></span></td><td>{before.position} → <b>{after.position}</b></td><td>{before.played} → <b>{after.played}</b></td><td>{before.points} → <b>{after.points}</b></td><td>{before.goalDifference} → <b>{after.goalDifference > 0 ? '+' : ''}{after.goalDifference}</b></td></tr>)}</tbody></table></div> : <div className="csv-no-standing-change">No finished, newly added result changed the participating teams’ standings.</div>}
+      </> : <div className="benchmark-empty"><div><FileUp size={20} /></div><span>Upload a CSV to see exactly which fixtures were added and each participating team’s standings before and after.</span></div>}
+    </Panel>
     <Panel title="Query benchmark" subtitle="Repeatable measurements from the connected database services" className="benchmark-panel" right={<span className="measured-label"><Activity size={14} /> Live measurements · no fabricated results</span>}>
       <div className="benchmark-controls"><label className="select-label">Iterations <select value={iterations} onChange={(event) => setIterations(Number(event.target.value))}>{[10, 30, 50, 100, 200].map((count) => <option key={count} value={count}>{count} runs</option>)}</select></label><button className="primary-button" disabled={benchState.loading} onClick={() => { setResult(null); void benchmark({ variables: { iterations } }).then((response) => { if (response.data) setResult(response.data.benchmark) }).catch((error: unknown) => setNotice(errorMessage(error))) }}><BarChart3 size={16} />{benchState.loading ? 'Running benchmark…' : 'Run benchmark'}</button></div>
       {result ? <><div className="benchmark-metrics">{result.metrics.map((metric) => <div className="benchmark-card" key={metric.database}><div><span className={`benchmark-dot ${metric.database.includes('Mongo') ? 'mongo-dot' : ''}`} /><b>{metric.database}</b></div><small>{metric.query} · {metric.iterations} iterations</small><strong>{metric.averageMs.toFixed(3)}<small> ms avg</small></strong><div className="benchmark-range"><span>Min {metric.minMs.toFixed(3)} ms</span><span>Max {metric.maxMs.toFixed(3)} ms</span></div></div>)}</div>
@@ -504,6 +565,9 @@ function DatabasePage({ health, setNotice, refetch }: { health: DashboardData['d
     </Panel>
     <Panel title="MongoDB records" subtitle="Persisted collection counts and indexes verified from the connected database">
       {health.mongoCollections.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th className="left">COLLECTION</th><th>DOCUMENTS</th><th className="left">INDEXES</th></tr></thead><tbody>{health.mongoCollections.map((collection) => <tr key={collection.name}><td className="left"><b>{collection.name}</b></td><td>{collection.documents}</td><td className="left">{collection.indexes.join(', ')}</td></tr>)}</tbody></table></div> : <EmptyState title="MongoDB diagnostics unavailable" detail={health.mongo} />}</Panel>
+    <Panel title="Saved simulation records" subtitle="Recent what-if results and Monte Carlo forecasts stored in MongoDB simulation_results">
+      {health.recentSimulations.length ? <div className="simulation-record-list">{health.recentSimulations.map((record) => <details className="simulation-record" key={record.id}><summary><span><b>{record.kind === 'what-if' ? 'What-if scenario' : 'Monte Carlo forecast'}</b><small>{new Date(record.createdAt).toLocaleString()}{record.iterations === null ? '' : ` · ${record.iterations.toLocaleString()} iterations`}</small></span><code>{record.id.slice(-8)}</code></summary><pre>{record.details}</pre></details>)}</div> : <EmptyState title="No saved simulations yet" detail="Run a what-if scenario or season forecast while MongoDB is connected. The complete result will appear here." />}
+    </Panel>
     <Panel title="Manual data synchronization" subtitle="Historical access depends on the football-data.org plan" className="sync-panel">
       <div className="sync-row"><div><b>football-data.org · Premier League (PL)</b><small>{health.lastSyncedAt ? `Last successful sync ${new Date(health.lastSyncedAt).toLocaleString()}` : 'No successful provider sync recorded'} · API errors and plan restrictions are shown directly</small></div><div className="benchmark-controls"><label className="select-label">Season start year <input className="season-year-input" type="number" min="1992" max="2100" step="1" value={syncSeason} onChange={(event) => setSyncSeason(event.target.value)} /></label><button className="secondary-button" disabled={!health.apiConfigured || syncState.loading || !/^(199[2-9]|20\d{2}|2100)$/.test(syncSeason)} onClick={() => void sync({ variables: { season: Number(syncSeason) } })}><RefreshCw size={15} />{syncState.loading ? 'Syncing…' : 'Sync season'}</button></div></div>
       {health.providerWarnings.map((warning) => <p className="unavailable-list" key={warning}>{warning}</p>)}

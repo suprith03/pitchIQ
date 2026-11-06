@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { calculateStandings } from '../src/domain/standings.js'
-import type { Match, Team } from '../src/domain/types.js'
+import type { CsvMatchInput, Match, Team } from '../src/domain/types.js'
 import { createResolvers, type GraphContext } from '../src/graphql/resolvers.js'
 import type { FootballRepository } from '../src/repositories/football-repository.js'
-import { FootballDataProvider } from '../src/providers/football-data.js'
+import { FootballDataProvider, type ProviderSeasonSnapshot } from '../src/providers/football-data.js'
 import { MongoService } from '../src/services/mongo-service.js'
 import { ProviderCacheRepository } from '../src/repositories/provider-cache-repository.js'
+import { OracleRepository } from '../src/repositories/oracle-repository.js'
+import type { Document } from 'mongodb'
 
 const teams: Team[] = [
   { id: 'test-united', name: 'Test United', crest: null },
@@ -21,6 +23,57 @@ const matches: Match[] = [1, 2, 3].map((matchday) => ({
   awayGoals: 0,
   status: 'FINISHED',
 }))
+
+function seasonSnapshot(): ProviderSeasonSnapshot {
+  const teams = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1, name: `Premier Club ${index + 1}`, crest: null,
+  }))
+  return {
+    competition: { id: 2021, name: 'Premier League', code: 'PL' },
+    season: { id: 2026, startDate: '2026-08-01', endDate: '2027-05-31', currentMatchday: 1 },
+    currentSeasonYear: 2026,
+    teams,
+    standings: teams.map((team, index) => ({
+      position: index + 1, team, playedGames: 0, won: 0, draw: 0, lost: 0,
+      goalsFor: 0, goalsAgainst: 0, goalDifference: 0, points: 0, form: null,
+    })),
+    matches: [],
+    scorers: [],
+    warnings: [],
+    syncedAt: '2026-08-01T12:00:00.000Z',
+  }
+}
+
+class ConnectedMongoService extends MongoService {
+  clearedSeason: number | null = null
+  csvMatches: CsvMatchInput[] = []
+  savedSimulations: Document[] = []
+
+  constructor() { super('', 'pitchiq', 60) }
+  override get status() { return 'connected' }
+  override async saveImportedMatches(_seasonYear: number, inputs: Array<{ date: string; homeTeam: string; awayTeam: string }>) { return inputs.length }
+  override async saveSeasonSnapshot() { return true }
+  override async saveSimulation(payload: Document) { this.savedSimulations.push(payload); return true }
+  override async getImportedMatches() { return this.csvMatches }
+  override async clearImportedMatches(seasonYear: number) {
+    this.clearedSeason = seasonYear
+    const count = this.csvMatches.length
+    this.csvMatches = []
+    return count
+  }
+}
+
+class SnapshotProvider extends FootballDataProvider {
+  constructor(private readonly snapshot: ProviderSeasonSnapshot) { super('', 1000) }
+  override async getSeasonSnapshot(_season?: number) { return this.snapshot }
+}
+
+class SyncOracleRepository extends OracleRepository {
+  removedMatches: CsvMatchInput[] = []
+  override async removeImportedMatches(matches: CsvMatchInput[]) { this.removedMatches = matches; return matches.length }
+  override async syncTeams() {}
+  override async syncMatches(matches: CsvMatchInput[]) { return matches.length }
+}
 
 function createTestRepository(): FootballRepository {
   return {
@@ -82,5 +135,129 @@ describe('GraphQL resolvers', () => {
     const resolvers = createResolvers()
     await expect(resolvers.Query.matches(undefined, { status: 'bogus' }, context)).rejects.toThrow('Unsupported match status')
     await expect(resolvers.Query.compareTeams(undefined, { teamA: 'test-united', teamB: 'test-united' }, context)).rejects.toThrow('different teams')
+  })
+
+  it('returns a visible fixture and standings before/after report for CSV imports', async () => {
+    const snapshot = seasonSnapshot()
+    const repository = new ProviderCacheRepository()
+    repository.loadSnapshot(snapshot)
+    const context = createContext(repository)
+    context.providerRepository = repository
+    context.activeSnapshot = snapshot
+    context.mongo = new ConnectedMongoService()
+    const csv = [
+      'matchday,date,homeTeam,awayTeam,homeGoals,awayGoals,status',
+      '11,2026-11-03T20:00:00Z,Premier Club 1,Premier Club 2,3,0,FINISHED',
+    ].join('\n')
+
+    const report = await createResolvers().Mutation.importCsv(undefined, { csv }, context)
+
+    expect(report.imported).toBe(1)
+    expect(report.addedFixtures).toHaveLength(1)
+    expect(report.standingChanges).toHaveLength(2)
+    expect(report.standingChanges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ before: expect.objectContaining({ played: 0, points: 0 }), after: expect.objectContaining({ played: 1, points: 3 }) }),
+      expect.objectContaining({ before: expect.objectContaining({ played: 0, points: 0 }), after: expect.objectContaining({ played: 1, points: 0 }) }),
+    ]))
+  })
+
+  it('rejects CSV names outside the active provider clubs instead of inventing teams', async () => {
+    const snapshot = seasonSnapshot()
+    const repository = new ProviderCacheRepository()
+    repository.loadSnapshot(snapshot)
+    const context = createContext(repository)
+    context.providerRepository = repository
+    context.activeSnapshot = snapshot
+    context.mongo = new ConnectedMongoService()
+    const csv = [
+      'matchday,date,homeTeam,awayTeam,homeGoals,awayGoals,status',
+      '11,2026-11-03T20:00:00Z,Demo Town FC,Premier Club 2,3,0,FINISHED',
+    ].join('\n')
+
+    await expect(createResolvers().Mutation.importCsv(undefined, { csv }, context))
+      .rejects.toThrow('not match the active provider season')
+    await expect(repository.getTeams()).resolves.toHaveLength(20)
+  })
+
+  it('saves what-if scores and their recalculated table to simulation history', async () => {
+    const snapshot = seasonSnapshot()
+    snapshot.matches.push({
+      id: 90001, utcDate: '2026-11-03T20:00:00Z', matchday: 11, status: 'SCHEDULED',
+      homeTeam: { id: 1, name: 'Premier Club 1' },
+      awayTeam: { id: 2, name: 'Premier Club 2' },
+      score: { fullTime: { home: null, away: null } },
+    })
+    const repository = new ProviderCacheRepository()
+    repository.loadSnapshot(snapshot)
+    const context = createContext(repository)
+    const mongo = new ConnectedMongoService()
+    context.mongo = mongo
+    context.providerRepository = repository
+
+    const result = await createResolvers().Mutation.whatIf(undefined, {
+      outcomes: [{ matchId: '90001', homeGoals: 2, awayGoals: 0 }],
+    }, context)
+
+    expect(result.saved).toBe(true)
+    expect(result.persistenceError).toBeNull()
+    expect(mongo.savedSimulations[0]).toMatchObject({
+      kind: 'what-if',
+      outcomes: [{ homeTeam: 'Premier Club 1', awayTeam: 'Premier Club 2', homeGoals: 2, awayGoals: 0 }],
+      changes: expect.any(Array),
+      table: expect.any(Array),
+    })
+  })
+
+  it('clears persisted CSV supplements and reloads the provider snapshot on sync', async () => {
+    const snapshot = seasonSnapshot()
+    const repository = new ProviderCacheRepository()
+    repository.loadSnapshot(snapshot)
+    await repository.importMatches([{
+      matchday: 11, date: '2026-11-03T20:00:00.000Z',
+      homeTeam: 'Premier Club 1', awayTeam: 'Premier Club 2',
+      homeGoals: 3, awayGoals: 0, status: 'FINISHED',
+    }])
+    const context = createContext(repository)
+    const mongo = new ConnectedMongoService()
+    mongo.csvMatches = [{
+      matchday: 11, date: '2026-11-03T20:00:00.000Z',
+      homeTeam: 'Premier Club 1', awayTeam: 'Premier Club 2',
+      homeGoals: 3, awayGoals: 0, status: 'FINISHED',
+    }]
+    context.mongo = mongo
+    context.provider = new SnapshotProvider(snapshot)
+    context.providerRepository = repository
+
+    const report = await createResolvers().Mutation.syncFootballData(undefined, {}, context)
+
+    expect(report.clearedCsvImports).toBe(1)
+    expect(report.csvSupplementsReset).toBe(true)
+    expect(mongo.clearedSeason).toBe(2026)
+    expect(await repository.getMatches()).toHaveLength(0)
+    expect(await repository.getTeams()).toHaveLength(20)
+  })
+
+  it('removes journaled CSV fixtures from Oracle during provider sync', async () => {
+    const snapshot = seasonSnapshot()
+    const oracle = new SyncOracleRepository()
+    const context = createContext(oracle)
+    const mongo = new ConnectedMongoService()
+    const journaled = [{
+      matchday: 11, date: '2026-11-03T20:00:00.000Z',
+      homeTeam: 'Premier Club 1', awayTeam: 'Premier Club 2',
+      homeGoals: 3, awayGoals: 0, status: 'FINISHED',
+    }]
+    mongo.csvMatches = journaled
+    context.mongo = mongo
+    context.oracle = oracle
+    context.provider = new SnapshotProvider(snapshot)
+    context.providerRepository.loadSnapshot(snapshot)
+
+    const report = await createResolvers().Mutation.syncFootballData(undefined, {}, context)
+
+    expect(oracle.removedMatches).toEqual(journaled)
+    expect(mongo.csvMatches).toEqual([])
+    expect(report.csvSupplementsReset).toBe(true)
+    expect(report.clearedCsvImports).toBe(1)
   })
 })

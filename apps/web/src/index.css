@@ -262,6 +262,21 @@ button:disabled { cursor: not-allowed; opacity: .47; }
 .upload-zone b { font-size: 10px; font-weight: 600; color: #d7e0e6; }
 .upload-zone small { color: #7c8c99; font-size: 8px; line-height: 1.5; }
 .upload-button { border: 1px solid #3c7550; border-radius: 5px; color: #9be5ae; padding: 6px 10px; font-size: 8px; margin-top: 2px; }
+.csv-demo-note { margin-top: 10px; color: #d1bd81; font-size: 8px; line-height: 1.6; }
+.csv-impact-banner { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; border: 1px solid #655735; border-radius: 7px; background: #282319; color: #ddcc95; padding: 10px 12px; font-size: 9px; line-height: 1.5; }
+.csv-impact-banner b { color: #f0d98d; font-size: 8px; letter-spacing: .5px; }
+.csv-impact-table { min-width: 590px; }
+.csv-impact-table + .table-scroll { margin-top: 12px; }
+.csv-no-standing-change { padding: 12px 0; color: #82909d; font-size: 9px; }
+.simulation-record-list { display: grid; gap: 8px; }
+.simulation-record { border: 1px solid #293641; border-radius: 7px; background: #101a23; }
+.simulation-record summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; cursor: pointer; list-style: none; }
+.simulation-record summary::-webkit-details-marker { display: none; }
+.simulation-record summary span { display: grid; gap: 4px; }
+.simulation-record summary b { color: #dbe3e8; font-size: 9px; text-transform: capitalize; }
+.simulation-record summary small { color: #82909d; font-size: 8px; }
+.simulation-record summary code { color: #9aa8b4; font-size: 8px; }
+.simulation-record pre { max-height: 300px; overflow: auto; margin: 0; border-top: 1px solid #293641; padding: 10px 12px; color: #b7c8d2; font: 8px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .benchmark-panel { margin-bottom: 15px; }
 .benchmark-panel .panel-heading { align-items: center; }
 .measured-label { display: inline-flex; align-items: center; gap: 5px; color: #8cac96; font-size: 8px; }
@@ -535,6 +550,14 @@ button:disabled { cursor: not-allowed; opacity: .47; }
 .benchmark-card > small, .benchmark-range { color: #758293; }
 .benchmark-card > strong { color: #176b43; font-family: "Barlow Condensed", sans-serif; font-size: 27px; }
 .unavailable-list { border-color: #eee1bf; background: #fff9ec; color: #806925; }
+.csv-demo-note { color: #806925; }
+.csv-impact-banner { border-color: #e9ddb6; background: #fff9e9; color: #746332; }
+.csv-impact-banner b { color: #725d20; }
+.csv-no-standing-change { color: #718092; }
+.simulation-record { border-color: #e2e8e5; background: #f9faf9; }
+.simulation-record summary b { color: #26354b; }
+.simulation-record summary small, .simulation-record summary code { color: #758293; }
+.simulation-record pre { border-color: #e2e8e5; color: #425266; }
 }
 
 @media (max-width: 760px) {

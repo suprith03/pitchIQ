@@ -103,6 +103,37 @@ export class MongoService {
     return result.upsertedCount
   }
 
+  async clearImportedMatches(seasonYear: number): Promise<number> {
+    if (!this.database) return 0
+    const result = await this.collection('csv_matches').deleteMany({ seasonYear })
+    return result.deletedCount
+  }
+
+  async recentSimulations(limit = 10): Promise<Array<{
+    id: string
+    kind: string
+    createdAt: string
+    iterations: number | null
+    details: string
+  }>> {
+    if (!this.database) return []
+    const records = await this.collection('simulation_results')
+      .find({})
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .toArray()
+    return records.map((record) => {
+      const { _id, kind, createdAt, iterations, ...payload } = record
+      return {
+        id: String(_id),
+        kind: typeof kind === 'string' ? kind : 'monte-carlo',
+        createdAt: createdAt instanceof Date ? createdAt.toISOString() : String(createdAt ?? ''),
+        iterations: typeof iterations === 'number' ? iterations : null,
+        details: JSON.stringify(payload, null, 2),
+      }
+    })
+  }
+
   async diagnostics(): Promise<{
     collections: Array<{ name: string; documents: number; indexes: string[] }>
   } | null> {
@@ -116,9 +147,10 @@ export class MongoService {
     return { collections: details.sort((a, b) => a.name.localeCompare(b.name)) }
   }
 
-  async saveSimulation(payload: Document): Promise<void> {
-    if (!this.database) return
+  async saveSimulation(payload: Document): Promise<boolean> {
+    if (!this.database) return false
     await this.collection('simulation_results').insertOne({ ...payload, createdAt: new Date() })
+    return true
   }
 
   async saveMatchEvents(providerMatchId: string, events: Array<Record<string, unknown>>): Promise<void> {

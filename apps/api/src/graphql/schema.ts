@@ -20,21 +20,28 @@ export const typeDefs = `#graphql
   type PositionChange {
     team: Team!, oldPosition: Int!, newPosition: Int!, pointsGained: Int!, goalDifferenceChange: Int!
   }
-  type WhatIfResult { table: [Standing!]!, changes: [PositionChange!]! }
+  type WhatIfResult { table: [Standing!]!, changes: [PositionChange!]!, saved: Boolean!, persistenceError: String }
   type SeasonPrediction {
     team: Team!, averagePosition: Float!, topFourProbability: Float!, expectedPoints: Float!
   }
+  type SeasonSimulationResult { predictions: [SeasonPrediction!]!, saved: Boolean!, persistenceError: String }
   type DataHealth {
     storageMode: String!, source: String!, mongo: String!, apiConfigured: Boolean!, lastSyncedAt: String,
-    seasonYear: Int, syncError: String, providerWarnings: [String!]!, mongoCollections: [MongoCollectionStatus!]!
+    seasonYear: Int, syncError: String, providerWarnings: [String!]!, mongoCollections: [MongoCollectionStatus!]!,
+    recentSimulations: [SimulationRecord!]!
   }
   type MongoCollectionStatus { name: String!, documents: Int!, indexes: [String!]! }
+  type SimulationRecord { id: ID!, kind: String!, createdAt: String!, iterations: Int, details: String! }
   type BenchmarkMetric {
     database: String!, query: String!, iterations: Int!, totalMs: Float!, averageMs: Float!, minMs: Float!, maxMs: Float!
   }
   type BenchmarkReport { metrics: [BenchmarkMetric!]!, unavailable: [String!]! }
-  type ImportReport { imported: Int!, skipped: Int!, message: String! }
-  type SyncReport { imported: Int!, fetched: Int!, source: String!, syncedAt: String! }
+  type CsvStandingChange { before: Standing!, after: Standing! }
+  type ImportReport {
+    imported: Int!, skipped: Int!, message: String!, addedFixtures: [Match!]!,
+    standingChanges: [CsvStandingChange!]!
+  }
+  type SyncReport { imported: Int!, fetched: Int!, clearedCsvImports: Int!, csvSupplementsReset: Boolean!, source: String!, syncedAt: String! }
   input OutcomeInput { matchId: ID!, homeGoals: Int!, awayGoals: Int! }
 
   type Query {
@@ -50,7 +57,7 @@ export const typeDefs = `#graphql
   type Mutation {
     importCsv(csv: String!): ImportReport!
     whatIf(outcomes: [OutcomeInput!]!): WhatIfResult!
-    simulateSeason(iterations: Int): [SeasonPrediction!]!
+    simulateSeason(iterations: Int): SeasonSimulationResult!
     syncFootballData(season: Int): SyncReport!
   }
 `

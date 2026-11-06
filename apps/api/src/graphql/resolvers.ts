@@ -142,6 +142,7 @@ export function createResolvers() {
         syncError: context.repository.mode === 'provider-cache' ? context.providerRepository.syncError : context.syncError,
         providerWarnings: context.providerRepository.warnings,
         mongoCollections: (await context.mongo.diagnostics())?.collections ?? [],
+        recentSimulations: await context.mongo.recentSimulations(),
       }),
       benchmark: async (_: unknown, { iterations }: { iterations?: number }, context: GraphContext) => {
         const count = iterations ?? context.benchmarkIterations
@@ -170,59 +171,125 @@ export function createResolvers() {
         try {
           const inputs = parseCsvMatches(csv)
           const repository = context.repository
-          if (repository.mode === 'provider-cache') {
-            if (context.mongo.status !== 'connected') {
-              fail('CSV imports in provider-cache mode require a connected MongoDB so imported fixtures survive restarts.', 'SERVICE_UNAVAILABLE')
-            }
-            const year = context.providerRepository.seasonYear
-            if (year === null) fail('Sync a provider season before importing CSV fixtures.')
-            const snapshot = context.activeSnapshot
-            if (snapshot) {
-              const seasonStart = Date.parse(snapshot.season.startDate)
-              const seasonEnd = Date.parse(`${snapshot.season.endDate}T23:59:59.999Z`)
-              const outOfSeason = inputs.find((input) => {
-                const date = Date.parse(input.date)
-                return date < seasonStart || date > seasonEnd
-              })
-              if (outOfSeason) fail(`CSV fixture ${outOfSeason.homeTeam} vs ${outOfSeason.awayTeam} is outside the active ${year} season.`)
-            }
-            const existing = await repository.getMatches()
-            const existingKeys = new Set(existing.map(matchFixtureKey))
-            const newInputs = inputs.filter((input) => !existingKeys.has(matchFixtureKey(input)))
-            const saved = await context.mongo.saveImportedMatches(year, newInputs)
-            if (saved !== newInputs.length) {
-              fail(`MongoDB persisted ${saved} of ${newInputs.length} new CSV fixtures; no import was applied to the active dataset.`, 'SERVICE_UNAVAILABLE')
-            }
+          let previousStandings: Standing[] = []
+          let newFixtureKeys = new Set<string>()
+          if (context.mongo.status !== 'connected') {
+            fail('CSV imports require a connected MongoDB to persist the import and allow sync to reset it.', 'SERVICE_UNAVAILABLE')
+          }
+          const year = context.providerRepository.seasonYear
+          if (year === null) fail('Sync a provider season before importing CSV fixtures.')
+          const snapshot = context.activeSnapshot
+          if (snapshot) {
+            const seasonStart = Date.parse(snapshot.season.startDate)
+            const seasonEnd = Date.parse(`${snapshot.season.endDate}T23:59:59.999Z`)
+            const outOfSeason = inputs.find((input) => {
+              const date = Date.parse(input.date)
+              return date < seasonStart || date > seasonEnd
+            })
+            if (outOfSeason) fail(`CSV fixture ${outOfSeason.homeTeam} vs ${outOfSeason.awayTeam} is outside the active ${year} season.`)
+          }
+          const knownTeams = new Set((await context.providerRepository.getTeams()).map((team) => team.name.toLowerCase()))
+          const unknownTeam = inputs.find((input) =>
+            !knownTeams.has(input.homeTeam.toLowerCase()) || !knownTeams.has(input.awayTeam.toLowerCase()))
+          if (unknownTeam) {
+            const missing = [unknownTeam.homeTeam, unknownTeam.awayTeam]
+              .filter((name) => !knownTeams.has(name.toLowerCase()))
+            fail(`CSV team name${missing.length === 1 ? '' : 's'} ${missing.map((name) => `"${name}"`).join(' and ')} ${missing.length === 1 ? 'does' : 'do'} not match the active provider season.`)
+          }
+          const existing = await repository.getMatches()
+          const existingKeys = new Set(existing.map(matchFixtureKey))
+          const newInputs = inputs.filter((input) => !existingKeys.has(matchFixtureKey(input)))
+          newFixtureKeys = new Set(newInputs.map(matchFixtureKey))
+          previousStandings = await repository.getStandings()
+          const saved = await context.mongo.saveImportedMatches(year, newInputs)
+          if (saved !== newInputs.length) {
+            fail(`MongoDB persisted ${saved} of ${newInputs.length} new CSV fixtures; no import was applied to the active dataset.`, 'SERVICE_UNAVAILABLE')
           }
           const imported = await repository.importMatches(inputs)
+          const matches = await repository.getMatches()
+          const addedFixtures = matches.filter((match) => newFixtureKeys.has(matchFixtureKey(match)))
+          const participantIds = new Set(addedFixtures.flatMap((match) => [match.homeTeam.id, match.awayTeam.id]))
+          const updatedStandings = await repository.getStandings()
+          const previousByTeam = new Map(previousStandings.map((standing) => [standing.team.id, standing]))
+          const standingChanges = updatedStandings
+            .filter((standing) => participantIds.has(standing.team.id))
+            .flatMap((after) => {
+              const before = previousByTeam.get(after.team.id)
+              if (!before) return []
+              const changed = before.position !== after.position || before.played !== after.played
+                || before.won !== after.won || before.drawn !== after.drawn || before.lost !== after.lost
+                || before.goalsFor !== after.goalsFor || before.goalsAgainst !== after.goalsAgainst
+                || before.points !== after.points
+              return changed ? [{ before, after }] : []
+            })
           if (imported && repository.mode === 'provider-cache') {
             context.dataSource = `${context.dataSource.replace(/ · CSV supplements$/, '')} · CSV supplements`
             context.providerRepository.source = context.dataSource
           }
-          return { imported, skipped: inputs.length - imported, message: `Imported ${imported} matches; skipped ${inputs.length - imported} duplicates.` }
+          return {
+            imported, skipped: inputs.length - imported,
+            message: `Imported ${imported} matches; skipped ${inputs.length - imported} duplicates.`,
+            addedFixtures, standingChanges,
+          }
         } catch (error) {
           if (error instanceof GraphQLError) throw error
           fail(error instanceof Error ? error.message : String(error))
         }
       },
-      whatIf: async (_: unknown, { outcomes }: { outcomes: Array<{ matchId: string; homeGoals: number; awayGoals: number }> }, { repository }: GraphContext) => {
+      whatIf: async (_: unknown, { outcomes }: { outcomes: Array<{ matchId: string; homeGoals: number; awayGoals: number }> }, context: GraphContext) => {
         try {
           for (const outcome of outcomes) {
             inputScore.parse(outcome.homeGoals)
             inputScore.parse(outcome.awayGoals)
           }
-          const [teams, matches] = await Promise.all([repository.getTeams(), repository.getMatches()])
-          return simulateResults(teams, matches, outcomes)
+          const [teams, matches] = await Promise.all([context.repository.getTeams(), context.repository.getMatches()])
+          const result = simulateResults(teams, matches, outcomes)
+          let saved = false
+          let persistenceError: string | null = null
+          try {
+            saved = await context.mongo.saveSimulation({
+              kind: 'what-if',
+              seasonYear: context.providerRepository.seasonYear,
+              outcomes: outcomes.map((outcome) => {
+                const match = matches.find((candidate) => candidate.id === outcome.matchId)
+                return {
+                  matchId: outcome.matchId,
+                  homeTeam: match?.homeTeam.name ?? '',
+                  awayTeam: match?.awayTeam.name ?? '',
+                  homeGoals: outcome.homeGoals,
+                  awayGoals: outcome.awayGoals,
+                }
+              }),
+              table: result.table,
+              changes: result.changes,
+            })
+            if (!saved) persistenceError = 'MongoDB is not connected; this what-if result was not saved.'
+          } catch (error) {
+            persistenceError = `Could not save this what-if result: ${error instanceof Error ? error.message : String(error)}`
+          }
+          return { ...result, saved, persistenceError }
         } catch (error) {
           fail(error instanceof Error ? error.message : String(error))
         }
       },
-      simulateSeason: async (_: unknown, { iterations }: { iterations?: number }, { repository, mongo }: GraphContext) => {
+      simulateSeason: async (_: unknown, { iterations }: { iterations?: number }, context: GraphContext) => {
         try {
-          const [teams, matches] = await Promise.all([repository.getTeams(), repository.getMatches()])
+          const [teams, matches] = await Promise.all([context.repository.getTeams(), context.repository.getMatches()])
           const predictions = simulateSeason(teams, matches, iterations ?? 1000)
-          await mongo.saveSimulation({ iterations: iterations ?? 1000, predictions })
-          return predictions
+          let saved = false
+          let persistenceError: string | null = null
+          try {
+            saved = await context.mongo.saveSimulation({
+              kind: 'monte-carlo',
+              seasonYear: context.providerRepository.seasonYear,
+              iterations: iterations ?? 1000,
+              predictions,
+            })
+            if (!saved) persistenceError = 'MongoDB is not connected; this forecast was not saved.'
+          } catch (error) {
+            persistenceError = `Could not save this forecast: ${error instanceof Error ? error.message : String(error)}`
+          }
+          return { predictions, saved, persistenceError }
         } catch (error) {
           fail(error instanceof Error ? error.message : String(error), 'BAD_USER_INPUT')
         }
@@ -260,6 +327,20 @@ export function createResolvers() {
           if (context.oracle && seasonYear !== snapshot.currentSeasonYear) {
             throw new Error('Historical-season synchronization to Oracle is disabled because the configured Oracle schema is not season-keyed. The fetched snapshot remains cached in MongoDB.')
           }
+          let clearedCsvImports = 0
+          let csvSupplementsReset = false
+          if (context.mongo.status === 'connected') {
+            const csvSupplements = await context.mongo.getImportedMatches(seasonYear)
+            if (context.oracle && csvSupplements.length) {
+              await context.oracle.removeImportedMatches(csvSupplements)
+            }
+            clearedCsvImports = await context.mongo.clearImportedMatches(seasonYear)
+            csvSupplementsReset = true
+          } else {
+            persistenceWarning = [persistenceWarning, 'MongoDB is unavailable; provider data was restored for this session, but persisted CSV supplements could not be cleared.']
+              .filter(Boolean)
+              .join(' ')
+          }
           context.providerRepository.loadSnapshot(snapshot, source)
           let imported = snapshot.matches.length
           if (context.oracle) {
@@ -280,10 +361,7 @@ export function createResolvers() {
             })
             imported = await context.oracle.syncMatches(inputs)
           } else {
-            const supplements = await context.mongo.getImportedMatches(seasonYear)
-            await context.providerRepository.importMatches(supplements)
             context.repository = context.providerRepository
-            if (supplements.length) source = `${source} · CSV supplements`
           }
           context.activeSnapshot = snapshot
           context.dataSource = source
@@ -295,7 +373,7 @@ export function createResolvers() {
             .filter((match) => match.goals?.length)
             .map((match) => context.mongo.saveMatchEvents(String(match.id), match.goals ?? [])))
           context.lastSyncedAt = snapshot.syncedAt
-          return { imported, fetched: snapshot.matches.length, source, syncedAt: snapshot.syncedAt }
+          return { imported, fetched: snapshot.matches.length, clearedCsvImports, csvSupplementsReset, source, syncedAt: snapshot.syncedAt }
         } catch (error) {
           context.syncError = error instanceof Error ? error.message : String(error)
           context.providerRepository.syncError = context.syncError

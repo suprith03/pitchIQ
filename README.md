@@ -12,6 +12,7 @@ PitchIQ is a React/TypeScript football analytics application backed by Apollo Gr
 - If live synchronization fails, the application uses the latest persisted real provider snapshot when available. If neither source has data, the UI shows the connection error and an empty state.
 
 See [docs/architecture.md](./docs/architecture.md) for system and entity relationship diagrams.
+See [docs/deployment.md](./docs/deployment.md) for a step-by-step production deployment guide.
 
 ## Requirements
 
@@ -123,7 +124,9 @@ The Database Lab accepts CSV files with these headers:
 matchday,date,homeTeam,awayTeam,homeGoals,awayGoals,status
 ```
 
-CSV data is validated and deduplicated. In provider-cache mode, first synchronize a real provider season; imported fixtures must fall within that season and are stored separately from provider results. Oracle mode uses bound parameters and the PL/SQL validation/standings procedures. CSV imports are not a bundled data source and are not treated as provider-verified statistics.
+CSV data is validated and deduplicated. First synchronize a real provider season; imported fixtures must fall within that season and use names from its provider teams. Database Lab shows added fixtures and before/after standings for participating clubs. Imports are journaled in MongoDB's `csv_matches`; syncing the season again removes those fixtures from the active dataset (and from Oracle when configured), then clears the journal. This requires MongoDB to be connected. It does not delete saved simulation history. CSV imports are not provider-verified statistics.
+
+`sample-data/premier-league-demo-synthetic.csv` uses real club names but a made-up 3–0 score for demonstration only. Do not present it as an official match result. What-if runs and Monte Carlo forecasts are saved to MongoDB's `simulation_results` collection and can be inspected in Database Lab or MongoDB Compass.
 
 ## GraphQL example
 
