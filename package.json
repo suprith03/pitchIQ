@@ -10,9 +10,9 @@
     "dev": "\"$NODE\" scripts/dev.mjs",
     "dev:api": "cd apps/api && \"$NODE\" ../../node_modules/tsx/dist/cli.mjs watch src/index.ts",
     "dev:web": "cd apps/web && \"$NODE\" ../../node_modules/vite/bin/vite.js",
-    "build": "cd apps/api && \"$NODE\" -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && \"$NODE\" ../../node_modules/typescript/bin/tsc -p tsconfig.json && cd ../web && \"$NODE\" ../../node_modules/typescript/bin/tsc -b && \"$NODE\" ../../node_modules/vite/bin/vite.js build",
+    "build": "npm run build --workspace=@pitchiq/api && npm run build --workspace=@pitchiq/web",
     "test": "cd apps/api && \"$NODE\" ../../node_modules/vitest/vitest.mjs run && cd ../web && \"$NODE\" ../../node_modules/vitest/vitest.mjs run",
-    "lint": "cd apps/api && \"$NODE\" ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json && cd ../web && \"$NODE\" ../../node_modules/typescript/bin/tsc -b --pretty false",
+    "lint": "npm run lint --workspace=@pitchiq/api && npm run lint --workspace=@pitchiq/web",
     "benchmark": "\"$NODE\" --env-file-if-exists=.env scripts/benchmark.mjs"
   },
   "devDependencies": {

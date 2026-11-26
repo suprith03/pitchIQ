@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "\"$NODE\" ../../node_modules/tsx/dist/cli.mjs watch src/index.ts",
-    "build": "\"$NODE\" -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && \"$NODE\" ../../node_modules/typescript/bin/tsc -p tsconfig.json",
+    "build": "\"$NODE\" -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "clean": "\"$NODE\" -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "start": "\"$NODE\" dist/index.js",
     "test": "\"$NODE\" ../../node_modules/vitest/vitest.mjs run",
     "test:watch": "\"$NODE\" ../../node_modules/vitest/vitest.mjs",
-    "lint": "\"$NODE\" ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
+    "lint": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@as-integrations/express4": "^1.1.2",
